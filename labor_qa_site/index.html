@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>勞資問答機器人</title>
+  <style>
+    :root{
+      --bg:#f6f7fb; --card:#ffffff; --ink:#0f172a; --muted:#64748b; --brand:#111827;
+      --ring:#cbd5e1; --shadow: 0 10px 30px rgba(15,23,42,0.06);
+    }
+    *{box-sizing:border-box}
+    html,body{height:100%}
+    body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto;}
+    .container{max-width:1000px;margin:0 auto;padding:20px;display:flex;flex-direction:column;min-height:100%}
+    header, footer{background:var(--card);border:1px solid #e5e7eb;border-radius:16px;padding:14px 18px;box-shadow:var(--shadow)}
+    header{display:flex;align-items:center;justify-content:space-between;gap:16px}
+    .brand{display:flex;align-items:center;gap:12px}
+    .logo{width:36px;height:36px;border-radius:12px;background:var(--brand);color:#fff;display:grid;place-items:center;font-weight:700}
+    .subtitle{font-size:12px;color:var(--muted)}
+    main{display:grid;grid-template-columns:2fr 1fr;gap:16px;margin:16px 0;flex:1}
+    @media (max-width:900px){main{grid-template-columns:1fr}}
+    .card{background:var(--card);border:1px solid #e5e7eb;border-radius:16px;box-shadow:var(--shadow)}
+    .chat{display:flex;flex-direction:column;height:68vh}
+    .messages{flex:1;overflow:auto;padding:14px 14px 0 14px}
+    .bubble{max-width:85%;display:inline-block;border-radius:16px;padding:10px 12px;margin:8px 0;white-space:pre-wrap}
+    .me{background:#0f172a;color:#fff;margin-left:auto}
+    .ai{background:#f1f5f9;color:#0f172a}
+    .meta{font-size:10px;color:#94a3b8;margin:2px 4px}
+    .composer{border-top:1px solid #e5e7eb;padding:10px;display:flex;gap:8px;align-items:flex-end}
+    textarea{flex:1;border:1px solid #e2e8f0;border-radius:12px;padding:10px;min-height:54px;max-height:180px;outline:none}
+    textarea:focus{box-shadow:0 0 0 3px var(--ring)}
+    .btn{border:0;border-radius:12px;background:var(--brand);color:#fff;padding:10px 16px;font-weight:600;cursor:pointer}
+    .btn:disabled{background:#cbd5e1;color:#fff;cursor:not-allowed}
+    .qbtn{display:block;width:100%;text-align:left;border:1px solid #e2e8f0;border-radius:12px;padding:10px;margin:8px 0;background:#fff;cursor:pointer}
+    .qbtn:hover{background:#f8fafc}
+    .loading{display:inline-block;animation:blink 1.2s infinite}
+    @keyframes blink{0%,100%{opacity:.2}50%{opacity:1}}
+    .hint{font-size:12px;color:var(--muted)}
+  </style>
+</head>
+<body>
+<div class="container">
+  <header>
+    <div class="brand">
+      <div class="logo">勞</div>
+      <div>
+        <div style="font-weight:700">勞資問答機器人</div>
+        <div class="subtitle">輸入你的問題，立即獲得初步建議（非正式法律意見）。</div>
+      </div>
+    </div>
+    <div class="hint">本版本已移除前端金鑰欄位，請於伺服器設定 OPENAI_API_KEY。</div>
+  </header>
+
+  <main>
+    <section class="card chat" aria-label="chat">
+      <div id="messages" class="messages"></div>
+      <div class="composer">
+        <textarea id="question" placeholder="請輸入你的問題（Enter 送出，Shift+Enter 換行）"></textarea>
+        <button class="btn" id="send">送出</button>
+      </div>
+    </section>
+    <aside class="card" style="padding:14px">
+      <div style="font-weight:600;margin-bottom:8px">快速提問</div>
+      <div id="quick"></div>
+      <div style="margin-top:12px" class="hint">提示：問題越具體，答案越精準（地點、薪資、工時、年資、契約型態）。</div>
+    </aside>
+  </main>
+
+  <footer>
+    <div class="hint">僅供資訊參考，非取代律師意見。若涉及重大權益，請洽地方勞工局或律師。</div>
+  </footer>
+</div>
+
+<script>
+  const $ = (s) => document.querySelector(s);
+  const messagesEl = $("#messages");
+  const sendBtn = $("#send");
+  const qEl = $("#question");
+
+  const SYSTEM_PROMPT = `你是一名嚴謹的台灣勞資諮詢助理。原則：
+1) 先釐清法域（預設台灣），必要時要求補充事實（日期、工時、契約型態、是否有勞退新制等）。
+2) 回覆結構：先結論、後依據（條文或實務見解），再提供可執行的下一步（蒐證、申訴管道、文件範本）。
+3) 若資訊不足，給出「可檢核清單」。避免武斷推論。
+4) 避免法律上的確切定論；標註風險與假設；必要時建議洽專業律師。
+5) 語氣專業、中立、簡潔。`;
+
+  // 👉 可編輯的「快速提問」清單（你可依需求增修）
+  // 若只想換成自己的問題與標準答案，修改下方陣列即可。
+  const QUICK_QA = [
+    {
+      label: "新制資遣費怎麼算？（月薪36,000、年資9年4個月10天）",
+      question: "新制資遣費怎麼計算？情境：月薪36000，年資9年4個月10天。",
+      answer: `# 結論
+以「平均工資＝月薪 36,000 元」假設計算，新制資遣費≈ **168,493 元**（取整數）。
+
+# 計算式（勞退新制／勞工退休金條例第12條）
+- 資遣費＝平均工資 × 年資 × 0.5（每滿一年給0.5個月，未滿一年按比例）
+- 年資換算＝9年 + 4/12 + 10/365 ≈ 9.36073 年
+- 可領月數＝9.36073 × 0.5 ≈ 4.68037 個月
+- 金額＝36,000 × 4.68037 ≈ **168,493 元**
+
+# 提醒
+- 法條要求以「平均工資」（通常為終止前6個月平均）計算，非單一月薪；本例僅以月薪等同平均工資示範。
+- 法規上限：新制資遣費累計 **最多6個月**。`
+    },
+    {
+      label: "休假日出勤2小時內加給4/3倍，實務上等於幾倍？",
+      question: "休假日出勤2小時內加給4/3倍，實務上等於幾倍？請舉例。",
+      answer: `# 短答
+常見實務口徑：**4/3倍為「加成」**，等於在「時薪基礎」上**再加付 1.33 倍**的加班費（總計約 **2.33×時薪**）。
+
+# 試算（假設時薪200元）
+- 2小時內：加給 4/3 × 200 ＝ 266.67 元／小時，加總＝（200 + 266.67）≈ **466.67 元／小時**
+- 若當天實際工作 1.5 小時：466.67 × 1.5 ≈ **700 元**（四捨五入）
+
+# 注意
+- 各地方主管機關對「休息日」與「例假日」適用、最低計付單位（如2或4小時起算）有不同解釋與公告；請以事發地勞工局公告與公司規章為準。`
+    },
+    {
+      label: "特休未休如何折現？",
+      question: "特休未休，公司如何折算工資？請說明法源與計算式。",
+      answer: `# 結論
+特休未休，依法應「折發工資」。常見公式為：**未休時數 × 平日「正常工資」時薪**。
+
+# 法源
+- 《勞基法》第39條、第38條施行細則與各勞工局函釋（不同縣市略有口徑差異）。
+
+# 計算示例（月薪36,000、每月計薪30天、每日8小時）
+- 時薪＝36,000 ÷ 30 ÷ 8 ＝ **150 元**
+- 若剩餘特休 24 小時：24 × 150 ＝ **3,600 元**（應折發）
+
+# 注意
+- 「平均工資」與「正常工資」計算不同；多屬以「正常工資」折算。
+- 勞雇可合意展延年度結清；逾期未給付，恐涉違法。`
+    }
+  ];
+
+  function appendBubble(role, content){
+    const wrap = document.createElement("div");
+    wrap.className = role === "user" ? "me bubble" : "ai bubble";
+    wrap.textContent = content;
+    messagesEl.appendChild(wrap);
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    meta.textContent = new Date().toLocaleString();
+    messagesEl.appendChild(meta);
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+  }
+
+  function loadWelcome(){
+    if (!localStorage.getItem("welcomed")){
+      appendBubble("assistant", "嗨，我是「勞資問答機器人」。請直接輸入你的勞資問題（例：新制資遣費怎麼算？加班費如何計算？特休未休如何折薪？）。\n建議先提供：工作地點、契約型態、入離職日期、月薪/時薪、是否有排班紀錄與佐證。");
+      localStorage.setItem("welcomed", "1");
+    }
+  }
+
+  async function ask(){
+    const text = qEl.value.trim();
+    if (!text) return;
+
+    appendBubble("user", text);
+    qEl.value = "";
+    sendBtn.disabled = true;
+    const loading = document.createElement("span");
+    loading.className = "ai bubble loading";
+    loading.textContent = "思考中…";
+    messagesEl.appendChild(loading);
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+
+    try{
+      const resp = await fetch("/api/ask", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question: text, systemPrompt: SYSTEM_PROMPT })
+      });
+      if(!resp.ok){
+        throw new Error("伺服器回應錯誤：" + resp.status);
+      }
+      const data = await resp.json();
+      const answer = (data && data.answer && data.answer.trim()) ? data.answer.trim() : "(無回應)";
+      loading.remove();
+      appendBubble("assistant", answer);
+    }catch(e){
+      loading.remove();
+      appendBubble("assistant", "發生錯誤：" + (e.message || e));
+    }finally{
+      sendBtn.disabled = false;
+    }
+  }
+
+  function renderQuick(){
+    const box = document.getElementById("quick");
+    box.innerHTML = "";
+    QUICK_QA.forEach(item => {
+      const btn = document.createElement("button");
+      btn.className = "qbtn";
+      btn.textContent = item.label;
+      btn.addEventListener("click", () => {
+        appendBubble("user", item.question);
+        appendBubble("assistant", item.answer);
+      });
+      box.appendChild(btn);
+    });
+  }
+
+  document.addEventListener("DOMContentLoaded", () => {
+    renderQuick();
+    sendBtn.addEventListener("click", ask);
+    qEl.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey){
+        e.preventDefault();
+        ask();
+      }
+    });
+    loadWelcome();
+  });
+</script>
+</body>
+</html>
